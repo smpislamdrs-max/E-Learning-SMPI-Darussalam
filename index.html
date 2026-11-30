@@ -240,9 +240,10 @@ async function apiPost(obj){
 async function apiPostAction(action, params){
   params = params || {};
   params.action = action;
+  if(state.token) params.token = state.token;
   await apiPost(params);
-  for(let i = 0; i < 14; i++){
-    await sleep(650);
+  for(let i = 0; i < 18; i++){
+    await sleep(600);
     let r;
     try{ r = await api('pollResult'); }catch(_){ continue; }
     if(r && r.pending === undefined){
