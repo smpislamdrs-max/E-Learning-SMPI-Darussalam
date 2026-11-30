@@ -236,6 +236,22 @@ async function apiPost(obj){
   Object.keys(obj).forEach(k => fd.append(k, obj[k]));
   await fetch(CONFIG.gasUrl, { method:'POST', mode:'no-cors', body:fd });
 }
+/** Kirim aksi tulis via POST lalu polling hasilnya (respons POST tidak bisa dibaca browser lintas domain). */
+async function apiPostAction(action, params){
+  params = params || {};
+  params.action = action;
+  await apiPost(params);
+  for(let i = 0; i < 14; i++){
+    await sleep(650);
+    let r;
+    try{ r = await api('pollResult'); }catch(_){ continue; }
+    if(r && r.pending === undefined){
+      if(r.error) throw new Error(r.error);
+      return r;
+    }
+  }
+  throw new Error('Waktu koneksi habis. Periksa koneksi / URL GAS.');
+}
 async function compressImage(file, maxW, quality){
   maxW = maxW || 1200; quality = quality || 0.82;
   return new Promise((resolve, reject)=>{
@@ -367,7 +383,7 @@ function renderShell(active){
     '<div class="main"><header class="topbar">' +
       (u.role==='admin' ? '<button class="btn btn-icon btn-ghost" id="menuBtn">'+icon('menu')+'</button>' : '') +
       '<div class="topbar-title">'+esc(state.settings.appTitle||'E-Learning')+'</div>' +
-      '<div class="topbar-user"><span class="user-chip"><span class="avatar">'+esc((u.nama[0]||'U').toUpperCase())+'</span><span>'+esc(u.nama)+'</span></span>' +
+      '<div class="topbar-user"><span class="user-chip">'+(u.photoUrl ? '<img src="'+esc(u.photoUrl)+'" style="width:32px;height:32px;border-radius:50%;object-fit:cover;border:1px solid var(--border)">' : '<span class="avatar">'+esc((u.nama[0]||'U').toUpperCase())+'</span>')+'<span>'+esc(u.nama)+'</span></span>' +
       '<button class="btn btn-ghost btn-sm" id="logoutBtn">'+icon('logout')+' Keluar</button></div>' +
     '</header>' + top + '<main class="content" id="view"></main></div></div>';
 
@@ -623,8 +639,8 @@ async function viewMateriEditor(v, id){
       thumbnail: $('#fThumbUrl').value, published: $('#fPub').value
     };
     try{
-      if(id) await api('materiUpdate', Object.assign({ materiId: id }, payload));
-      else await api('materiCreate', payload);
+      if(id) await apiPostAction('materiUpdate', Object.assign({ materiId: id }, payload));
+      else await apiPostAction('materiCreate', payload);
       toast('Materi tersimpan','ok');
       location.hash = '#/materi';
     }catch(e){ toast(e.message,'err'); }
@@ -698,10 +714,10 @@ async function viewUsers(v){
         const pass = $('#ufPass').value;
         if(u.userId){
           if(pass) payload.passHash = await sha256Hex(pass);
-          await api('userUpdate', Object.assign({ userId: u.userId }, payload));
+          await apiPostAction('userUpdate', Object.assign({ userId: u.userId }, payload));
         } else {
           if(pass) payload.passHash = await sha256Hex(pass);
-          const r = await api('userCreate', payload);
+          const r = await apiPostAction('userCreate', payload);
           if(r.generatedPassword){
             closeModal();
             openModal('Pengguna Dibuat', '<p>Akun <b>'+esc(payload.nama)+'</b> berhasil dibuat. Password awal:</p>' +
@@ -750,8 +766,8 @@ async function viewPengumuman(v){
     $('#anSave').onclick = async ()=>{
       try{
         const payload = { judul: $('#anJudul').value.trim(), isi: $('#anIsi').value.trim() };
-        if(a.annId) await api('annUpdate', Object.assign({annId:a.annId}, payload));
-        else await api('annCreate', payload);
+        if(a.annId) await apiPostAction('annUpdate', Object.assign({annId:a.annId}, payload));
+        else await apiPostAction('annCreate', payload);
         closeModal(); toast('Pengumuman tersimpan','ok'); load();
       }catch(e){ toast(e.message,'err'); }
     };
@@ -797,7 +813,7 @@ async function viewSettings(v){
   };
   $('#stSave').onclick = async ()=>{
     try{
-      await api('settingsSave', {
+      await apiPostAction('settingsSave', {
         appTitle: $('#stTitle').value, schoolName: $('#stSchool').value,
         welcome: $('#stWelcome').value, brandColor: $('#stColor').value, footer: $('#stFooter').value
       });
@@ -907,14 +923,20 @@ async function viewProgres(v){
 async function viewProfil(v){
   const r = await api('me');
   const u = r.user;
-  v.innerHTML = '<div class="page-head"><div><h2>Profil Saya</h2><div class="sub">Data akun dan keamanan kata sandi</div></div></div>' +
+  v.innerHTML = '<div class="page-head"><div><h2>Profil Saya</h2><div class="sub">Foto profil, data akun, dan keamanan kata sandi</div></div></div>' +
     '<div class="grid-2">' +
-    '<div class="card"><h3>Data Akun</h3><div class="form-grid">' +
+    '<div class="card"><h3>Foto Profil</h3>' +
+      '<div style="display:flex;gap:18px;align-items:center;flex-wrap:wrap;margin-bottom:16px">' +
+        '<div id="avatarPrev" style="width:88px;height:88px;border-radius:50%;overflow:hidden;background:var(--brand-soft);display:flex;align-items:center;justify-content:center;color:var(--brand);font-weight:900;font-size:34px;border:1px solid var(--border)">' +
+          (u.photoUrl ? '<img src="'+esc(u.photoUrl)+'" style="width:100%;height:100%;object-fit:cover">' : esc((u.nama[0]||'U').toUpperCase())) + '</div>' +
+        '<div><input type="file" id="pfPhoto" accept="image/*"><div class="small muted" style="margin-top:6px">JPG / PNG, otomatis tersimpan di Google Drive. Foto ideal berdimensi 1:1.</div></div>' +
+      '</div>' +
+      '<h3 style="margin:6px 0 12px">Data Akun</h3><div class="form-grid">' +
       '<div class="field"><label>Nama</label><input value="'+esc(u.nama)+'" disabled></div>' +
       '<div class="field"><label>Email</label><input value="'+esc(u.email)+'" disabled></div>' +
       '<div class="field"><label>Peran</label><input value="'+(u.role==='admin'?'Guru / Admin':'Siswa')+'" disabled></div>' +
       (u.role!=='admin' ? '<div class="field"><label>Kelas</label><input value="'+esc(u.kelas||'-')+'" disabled></div>' : '<div class="field"><label>NIP / NIS</label><input value="'+esc(u.nis||'-')+'" disabled></div>') +
-    '</div></div>' +
+      '</div></div>' +
     '<div class="card"><h3>Ganti Kata Sandi</h3><div class="form-grid">' +
       '<div class="field full"><label>Kata Sandi Lama</label><input type="password" id="pwOld"></div>' +
       '<div class="field"><label>Kata Sandi Baru</label><input type="password" id="pwNew"></div>' +
@@ -922,6 +944,21 @@ async function viewProfil(v){
       '<div class="field full"><button class="btn btn-primary" id="pwSave">'+icon('lock')+' Perbarui Sandi</button></div>' +
     '</div><p class="small muted">Minimal 6 karakter. Gunakan kombinasi huruf dan angka.</p></div>' +
     '</div>';
+
+  $('#pfPhoto').onchange = async (e)=>{
+    const file = e.target.files[0]; if(!file) return;
+    const btn = $('#pfPhoto'); btn.disabled = true;
+    try{
+      const dataUrl = await compressImage(file, 400, 0.85);
+      await apiPost({ action:'avatarUpload', token: state.token, fileName: 'foto_'+Date.now()+'.jpg', dataUrl: dataUrl });
+      await sleep(1400);
+      const rr = await api('me');
+      state.user = rr.user;
+      toast('Foto profil diperbarui','ok');
+      viewProfil(v);
+    }catch(err){ toast(err.message,'err'); btn.disabled = false; }
+  };
+
   $('#pwSave').onclick = async ()=>{
     const oldV = $('#pwOld').value, newV = $('#pwNew').value, new2 = $('#pwNew2').value;
     if(!oldV || newV.length < 6) return toast('Kata sandi baru minimal 6 karakter','err');
