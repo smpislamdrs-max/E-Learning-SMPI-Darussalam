@@ -189,7 +189,7 @@ td .actions{display:flex;gap:6px;flex-wrap:wrap}
    KONFIGURASI — tempel URL Web App GAS hasil Deploy di sini
    ========================================================================== */
 const CONFIG = {
-  gasUrl: 'https://script.google.com/macros/s/AKfycbzMFXpTi2FuE5SSFTpoj68QDGEeeeAZfX-kBBt1WXRUVel6-f-HvrqyzBh21jbBCv-MqA/exec'
+  gasUrl: 'PASTE_URL_WEBAPP_GAS_DI_SINI'
 };
 
 /* ============================== STATE & UTIL ============================== */
@@ -1165,59 +1165,80 @@ async function viewSoalEditor(v, soalId){
 async function viewPenilaian(v, soalId){
   const r = await api('jawabanListAdmin',{soalId});
   const items = r.items;
-  v.innerHTML = '<div class="page-head"><div><h2>Penilaian Jawaban</h2><div class="sub">PG dinilai otomatis; essay dinilai oleh guru</div></div>' +
+  v.innerHTML = '<div class="page-head"><div><h2>Penilaian Jawaban</h2><div class="sub">PG dinilai otomatis; essay menunggu dinilai manual oleh guru</div></div>' +
     '<a class="btn" href="#/soal">'+icon('x')+' Kembali ke Latihan</a></div>' +
     '<div class="card" id="wrap"><div class="empty">Memuat...</div></div>';
-  if(!r.rows.length){ $('#wrap').innerHTML = emptyBox('Belum ada siswa di kelas ini.'); return; }
-  $('#wrap').innerHTML = '<div class="table-wrap"><table><colgroup><col style="width:26%"><col style="width:14%"><col style="width:16%"><col style="width:18%"><col style="width:26%"></colgroup>' +
-    '<thead><tr><th>Siswa</th><th>Kelas</th><th>Skor</th><th>Essay Menunggu</th><th>Aksi</th></tr></thead><tbody>' +
-    r.rows.map(row=>'<tr><td><b>'+esc(row.nama)+'</b><div class="small muted">'+esc(row.email)+'</div></td>' +
-      '<td>'+esc(row.kelas||'-')+'</td>' +
-      '<td>'+(row.skor!=null?'<span class="badge badge-brand">'+row.skor+'</span>':'<span class="badge badge-muted">Belum ada nilai</span>')+'</td>' +
-      '<td>'+(row.essayBelum?'<span class="badge badge-warn">'+row.essayBelum+' perlu dinilai</span>':'<span class="badge badge-ok">Selesai</span>')+'</td>' +
-      '<td><button class="btn btn-sm" data-nilai="'+row.userId+'">'+icon('check')+' Nilai Jawaban</button></td></tr>').join('') +
-    '</tbody></table></div>';
-  $$('[data-nilai]').forEach(b=>b.onclick=()=>{
-    const row = r.rows.find(x=>x.userId===b.dataset.nilai);
+
+  function renderTable(){
+    if(!r.rows.length){ $('#wrap').innerHTML = emptyBox('Belum ada siswa di kelas ini.'); return; }
+    $('#wrap').innerHTML = '<div class="table-wrap"><table><colgroup><col style="width:26%"><col style="width:12%"><col style="width:20%"><col style="width:16%"><col style="width:26%"></colgroup>' +
+      '<thead><tr><th>Siswa</th><th>Kelas</th><th>Skor</th><th>Essay Menunggu</th><th>Aksi</th></tr></thead><tbody>' +
+      r.rows.map(row=>'<tr><td><b>'+esc(row.nama)+'</b><div class="small muted">'+esc(row.email)+'</div></td>' +
+        '<td>'+esc(row.kelas||'-')+'</td>' +
+        '<td>'+(row.skor!=null
+          ? '<span class="badge badge-brand">'+row.skor+'</span>'+(row.essayBelum?'<div class="small muted" style="margin-top:4px">sementara</div>':'<div class="small muted" style="margin-top:4px">final</div>')
+          : '<span class="badge badge-muted">Menunggu nilai</span>')+'</td>' +
+        '<td>'+(row.essayBelum?'<span class="badge badge-warn">'+row.essayBelum+' perlu dinilai</span>':'<span class="badge badge-ok">Selesai</span>')+'</td>' +
+        '<td><button class="btn btn-sm" data-nilai="'+row.userId+'">'+icon('check')+' Nilai Jawaban</button></td></tr>').join('') +
+      '</tbody></table></div>';
+    $$('[data-nilai]').forEach(b=>b.onclick=()=>openNilai(b.dataset.nilai));
+  }
+
+  function openNilai(userId){
+    const row = r.rows.find(x=>x.userId===userId);
     let body = '';
-    if(!row.jawaban.length){ body = '<p class="muted">Siswa belum mengerjakan.</p>'; }
+    if(!row.jawaban.length){ body = '<p class="muted">Siswa belum mengerjakan latihan ini.</p>'; }
     row.jawaban.forEach(j=>{
       const it = items.find(i=>i.itemId===j.itemId); if(!it) return;
       if(j.tipe==='pg'){
         const benar = String(j.jawabanPg).toUpperCase()===String(it.kunci).toUpperCase();
-        body += '<div class="item-soal"><div><b>PG No.'+it.nomor+'</b> <span class="badge '+(benar?'badge-ok':'badge-danger')+'">'+(benar?'Benar':'Salah')+'</span></div>' +
+        body += '<div class="item-soal"><div><b>PG No.'+it.nomor+'</b> <span class="badge '+(benar?'badge-ok':'badge-danger')+'">'+(benar?'Benar ('+(j.nilai!=null?esc(j.nilai):100)+')':'Salah (0)')+'</span></div>' +
           '<div class="small" style="margin-top:6px">'+esc(it.pertanyaan)+'</div>' +
           '<div class="small muted">Jawaban siswa: <b>'+esc(j.jawabanPg||'-')+'</b> | Kunci: <b>'+esc(it.kunci)+'</b></div></div>';
       } else {
-        body += '<div class="item-soal"><div><b>Essay No.'+it.nomor+'</b></div>' +
+        const sudahEs = String(j.dinilai).toUpperCase()==='TRUE' && j.nilai!=='' && j.nilai!=null;
+        body += '<div class="item-soal"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">' +
+          '<b>Essay No.'+it.nomor+'</b>' +
+          (sudahEs ? '<span class="badge badge-ok">Dinilai '+esc(j.nilai)+'</span>' : '<span class="badge badge-warn">Menunggu dinilai guru</span>') + '</div>' +
           '<div class="small" style="margin-top:6px">'+esc(it.pertanyaan)+'</div>' +
           '<div class="small muted" style="margin-top:4px">Pedoman: '+esc(it.pedoman||'-')+'</div>' +
           '<div style="background:var(--bg);border-radius:10px;padding:10px;margin:8px 0;white-space:pre-wrap">'+esc(j.jawabanEssay||'(kosong)')+'</div>' +
-          '<div class="field"><label>Nilai (0–100)</label><input type="number" min="0" max="100" data-jawaban="'+j.jawabanId+'" value="'+esc(j.nilai||'')+'"></div></div>';
+          '<div class="field"><label>Nilai essay (0–100)'+(sudahEs?' — kosongkan bila tidak diubah':'')+'</label>' +
+          '<input type="number" min="0" max="100" step="1" data-jawaban="'+j.jawabanId+'" data-label="Essay No.'+it.nomor+'" value="'+esc(sudahEs?j.nilai:'')+'"></div></div>';
       }
     });
-    openModal('Jawaban '+row.nama, body, '<button class="btn" onclick="closeModal()">Tutup</button><button class="btn btn-primary" id="nilaiSave">Simpan Nilai Essay</button>');
+    openModal('Jawaban: '+row.nama, body, '<button class="btn" onclick="closeModal()">Tutup</button><button class="btn btn-primary" id="nilaiSave">Simpan Nilai Essay</button>');
     $('#nilaiSave').onclick = async ()=>{
       const inputs = $$('input[data-jawaban]');
+      let saved = 0, gagal = 0;
       for(const inp of inputs){
-        if(inp.value !== ''){ try{ await api('essayNilai',{jawabanId:inp.dataset.jawaban, nilai:inp.value}); }catch(e){ toast(e.message,'err'); } }
+        const val = inp.value.trim();
+        if(val === '') continue;
+        if(!/^\d+$/.test(val) || Number(val) < 0 || Number(val) > 100){ toast(inp.dataset.label+' : nilai harus bilangan 0–100','err'); gagal++; continue; }
+        try{ await apiPostAction('essayNilai',{jawabanId:inp.dataset.jawaban, nilai:val}); saved++; }
+        catch(e){ toast(e.message,'err'); gagal++; }
       }
-      closeModal(); toast('Nilai essay disimpan','ok');
-      const rr = await api('jawabanListAdmin',{soalId}); r.rows = rr.rows; viewPenilaian(v, soalId);
+      closeModal();
+      if(gagal) toast('Sebagian nilai gagal disimpan.','err');
+      else toast(saved ? saved+' jawaban essay berhasil dinilai.':'Tidak ada nilai baru yang disimpan.','ok');
+      const rr = await api('jawabanListAdmin',{soalId}); r.rows = rr.rows; renderTable();
     };
-  });
+  }
+
+  renderTable();
 }
 
 async function viewNilai(v){
   const r = await api('nilaiAdmin');
   const rows = r.rows || [];
-  v.innerHTML = '<div class="page-head"><div><h2>Rekap Nilai Siswa</h2><div class="sub">Rata-rata nilai dari seluruh latihan yang sudah dinilai</div></div></div>' +
-    '<div class="card"><div class="table-wrap"><table><colgroup><col style="width:30%"><col style="width:18%"><col style="width:22%"><col style="width:30%"></colgroup>' +
-    '<thead><tr><th>Nama</th><th>Kelas</th><th>Rata-rata</th><th>Jumlah Nilai Terkumpul</th></tr></thead><tbody>' +
+  v.innerHTML = '<div class="page-head"><div><h2>Rekap Nilai Siswa</h2><div class="sub">Rata-rata nilai latihan yang sudah dinilai; PG otomatis, essay menunggu guru</div></div></div>' +
+    '<div class="card"><div class="table-wrap"><table><colgroup><col style="width:26%"><col style="width:12%"><col style="width:16%"><col style="width:22%"><col style="width:24%"></colgroup>' +
+    '<thead><tr><th>Nama</th><th>Kelas</th><th>Rata-rata</th><th>Latihan Bernilai</th><th>Essay Menunggu Guru</th></tr></thead><tbody>' +
     (rows.length ? rows.map(x=>'<tr><td><b>'+esc(x.nama)+'</b><div class="small muted">'+esc(x.email||'')+'</div></td>' +
       '<td>'+esc(x.kelas||'-')+'</td>' +
       '<td>'+(x.rata!=null?'<span class="badge badge-brand" style="font-size:14px">'+x.rata+'</span>':'<span class="badge badge-muted">Belum ada</span>')+'</td>' +
-      '<td>'+(x.jumlahNilai||0)+' latihan</td></tr>').join('') : '<tr><td colspan="4">'+emptyBox('Belum ada siswa yang memiliki nilai.')+'</td></tr>') +
+      '<td>'+(x.jumlahNilai||0)+' latihan</td>' +
+      '<td>'+(x.pendingEssay ? '<span class="badge badge-warn">'+x.pendingEssay+' essay belum dinilai</span>' : '<span class="badge badge-ok">Semua essay selesai</span>')+'</td></tr>').join('') : '<tr><td colspan="5">'+emptyBox('Belum ada siswa yang memiliki nilai.')+'</td></tr>') +
     '</tbody></table></div></div>';
 }
 
@@ -1300,8 +1321,10 @@ async function viewLatihanList(v){
     (q.kelas?'<span class="badge badge-muted">'+esc(q.kelas)+'</span>':'')+'</div>' +
     '<div class="ringkasan">'+esc(q.deskripsi||'Klik untuk mengerjakan.')+'</div>' +
     '<div class="materi-foot">' +
-    (q.skor!=null ? '<span class="badge badge-ok">Skor: '+q.skor+'</span>' : '<span class="badge badge-warn">Belum dikerjakan</span>') +
-    (q.essayBelum ? '<span class="badge badge-warn">Essay menunggu nilai guru</span>' : '') +
+    (q.skor!=null
+      ? '<span class="badge '+(q.essayBelum?'badge-warn':'badge-ok')+'">'+(q.essayBelum?'Sementara: '+q.skor:'Skor: '+q.skor)+'</span>'
+      : (q.selesai ? '<span class="badge badge-warn">Essay menunggu nilai guru</span>' : '<span class="badge badge-muted">Belum dikerjakan</span>')) +
+    (q.essayBelum ? '<span class="badge badge-muted">'+q.essayBelum+' essay belum dinilai</span>' : '') +
     '</div></div></a>').join('');
 }
 
@@ -1339,7 +1362,12 @@ async function viewLatihanKerjakan(v, soalId){
     });
     try{
       const res = await apiPostAction('jawabanSubmit',{ soalId:soalId, answers:JSON.stringify(answers) });
-      toast(res.pgTotal ? 'Jawaban PG benar '+res.pgBenar+' dari '+res.pgTotal+'. Skor sementara: '+(res.skor!=null?res.skor:'menunggu nilai essay') : 'Jawaban essay terkirim, menunggu dinilai guru.','ok');
+      let pesan = '';
+      if(res.pgTotal){ pesan += 'PG benar '+res.pgBenar+' dari '+res.pgTotal+'.'; if(res.skor!=null) pesan += ' Skor sementara '+res.skor+'.'; }
+      else pesan += 'Jawaban essay terkirim.';
+      if(res.essayBelum) pesan += ' '+res.essayBelum+' jawaban essay menunggu dinilai guru.';
+      else if(!res.pgTotal) pesan += ' Menunggu dinilai guru.';
+      toast(pesan,'ok');
       location.hash = '#/latihan';
     }catch(e){ toast(e.message,'err'); }
   };
@@ -1354,8 +1382,10 @@ async function viewNilaiSaya(v){
   $('#wrap').innerHTML = items.map(q=>'<div class="materi-card"><div class="materi-body"><h3>'+esc(q.judul)+'</h3>' +
     '<div class="tugas-meta"><span class="badge badge-brand">'+esc(q.mapel||'Umum')+'</span>' +
     (q.kelas?'<span class="badge badge-muted">Kelas '+esc(q.kelas)+'</span>':'<span class="badge badge-muted">Semua kelas</span>')+'</div>' +
-    '<div class="materi-foot">'+(q.skor!=null ? '<span class="badge badge-ok" style="font-size:15px">Nilai: '+q.skor+'</span>' : '<span class="badge badge-warn">Belum dinilai</span>') +
-    (q.essayBelum ? '<span class="badge badge-muted">'+q.essayBelum+' essay menunggu guru</span>' : '')+'</div></div></div>').join('');
+    '<div class="materi-foot">'+(q.skor!=null
+      ? '<span class="badge '+(q.essayBelum?'badge-warn':'badge-ok')+'" style="font-size:15px">'+(q.essayBelum?'Sementara: '+q.skor:'Nilai: '+q.skor)+'</span>'
+      : '<span class="badge badge-warn">Menunggu nilai guru</span>') +
+    (q.essayBelum ? '<span class="badge badge-muted">'+q.essayBelum+' essay menunggu guru</span>' : (q.skor!=null?'<span class="badge badge-ok">Nilai final</span>':''))+'</div></div></div>').join('');
 }
 
 /* ============================ SISWA: TUGAS ================================ */
