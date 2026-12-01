@@ -283,16 +283,21 @@ async function apiPost(obj){
   Object.keys(obj).forEach(k => fd.append(k, obj[k]));
   await fetch(CONFIG.gasUrl, { method:'POST', mode:'no-cors', body:fd });
 }
-/** Kirim aksi tulis via POST lalu polling hasilnya (respons POST tidak bisa dibaca browser lintas domain). */
+/** POST memakai requestId unik agar hasil beberapa aksi pengguna tidak saling tertimpa. */
 async function apiPostAction(action, params){
-  params = params || {};
+  params = Object.assign({}, params || {});
+  const requestId = (window.crypto && crypto.randomUUID)
+    ? crypto.randomUUID().replace(/-/g, '')
+    : Date.now().toString(36) + Math.random().toString(36).slice(2);
   params.action = action;
+  params.requestId = requestId;
   if(state.token) params.token = state.token;
   await apiPost(params);
-  for(let i = 0; i < 18; i++){
-    await sleep(600);
+  const delays = [180, 300, 450, 650, 900, 1200, 1500, 1500, 1500, 1500, 1500];
+  for(const delay of delays){
+    if(delay) await sleep(delay);
     let r;
-    try{ r = await api('pollResult'); }catch(_){ continue; }
+    try{ r = await api('pollResult', { requestId: requestId }); }catch(_){ continue; }
     if(r && r.pending === undefined){
       if(r.error) throw new Error(r.error);
       return r;
@@ -353,8 +358,9 @@ function icon(name){
 }
 
 /* ============================ SETTINGS & BRAND ============================ */
-async function ensureSettings(){
-  try{ const r = await api('getPublicSettings'); state.settings = r.settings; applyBrand(); }
+async function ensureSettings(force){
+  if(!force && state.settings && Object.keys(state.settings).length){ applyBrand(); return; }
+  try{ const r = await api('getPublicSettings'); state.settings = r.settings || {}; applyBrand(); }
   catch(e){ console.warn(e); }
 }
 function applyBrand(){
@@ -553,7 +559,12 @@ function ring(persen, size){
 
 /* ============================ ADMIN: DASHBOARD ============================= */
 async function viewAdminDash(v){
-  const r = await api('adminStats');
+  const results = await Promise.all([
+    api('adminStats'),
+    api('progressAdmin').catch(e => ({ rows: [], error: e.message }))
+  ]);
+  const r = results[0];
+  const p = results[1];
   const materi = (r.terbaruMateri||[]).map(m =>
     '<div class="ann-item"><div style="font-weight:800">'+esc(m.judul)+'</div>' +
     '<div class="meta">'+esc(m.mapel||'Umum')+' · '+(m.kelas?esc(m.kelas):'Semua kelas')+' · '+fmtDate(m.createdAt)+'</div>' +
@@ -567,8 +578,7 @@ async function viewAdminDash(v){
 
   let progHtml = '';
   try{
-    const p = await api('progressAdmin');
-    if(p.rows.length){
+    if(p.rows && p.rows.length){
       progHtml = '<div class="card" style="margin-top:16px"><h3>Ringkasan Progres Siswa</h3><div class="table-wrap"><table>' +
         '<colgroup><col style="width:34%"><col style="width:20%"><col style="width:24%"><col style="width:22%"></colgroup>' +
         '<thead><tr><th>Nama</th><th>Kelas</th><th>Selesai</th><th>Progres</th></tr></thead><tbody>' +
@@ -679,11 +689,9 @@ async function viewMateriEditor(v, id){
     $('#btnImg').disabled = true; $('#btnImg').textContent = 'Mengunggah...';
     try{
       const dataUrl = await compressImage(file);
-      await apiPost({ action:'imageUpload', token: state.token, fileName: file.name, dataUrl: dataUrl });
-      await sleep(1400);
-      const r = await api('latestUpload');
+      const r = await apiPostAction('imageUpload', { fileName: file.name, dataUrl: dataUrl });
       editor.focus();
-      document.execCommand('insertHTML', false, '<p><img src="'+esc(r.upload.fileUrl)+'" alt="'+esc(file.name)+'"></p>');
+      document.execCommand('insertHTML', false, '<p><img src="'+esc(r.upload.fileUrl)+'" alt="'+esc(file.name)+'" loading="lazy"></p>');
       toast('Gambar berhasil diunggah ke Drive','ok');
     }catch(err){ toast(err.message,'err'); }
     finally{ $('#btnImg').disabled=false; $('#btnImg').innerHTML=icon('image')+' Unggah Gambar (Drive)'; e.target.value=''; }
@@ -692,11 +700,9 @@ async function viewMateriEditor(v, id){
     const file = e.target.files[0]; if(!file) return;
     try{
       const dataUrl = await compressImage(file, 800, 0.8);
-      await apiPost({ action:'imageUpload', token: state.token, fileName: file.name, dataUrl: dataUrl });
-      await sleep(1400);
-      const r = await api('latestUpload');
+      const r = await apiPostAction('imageUpload', { fileName: file.name, dataUrl: dataUrl });
       $('#fThumbUrl').value = r.upload.fileUrl;
-      $('#thumbPrev').innerHTML = '<img src="'+esc(r.upload.fileUrl)+'" style="height:90px;border-radius:10px">';
+      $('#thumbPrev').innerHTML = '<img src="'+esc(r.upload.fileUrl)+'" style="height:90px;border-radius:10px" loading="lazy">';
       toast('Sampul diunggah','ok');
     }catch(err){ toast(err.message,'err'); }
   };
@@ -916,11 +922,10 @@ async function viewSettings(v){
     const file = e.target.files[0]; if(!file) return;
     try{
       const dataUrl = await compressImage(file, 400, 0.85);
-      await apiPost({ action:'logoUpload', token: state.token, fileName: 'logo_'+Date.now()+'.png', dataUrl: dataUrl });
-      await sleep(1400);
-      const rr = await api('settingsGetAdmin');
-      state.settings = rr.settings; applyBrand();
-      $('#logoPrev').innerHTML = '<img src="'+esc(rr.settings.logoUrl)+'" style="max-width:100%;max-height:100%;object-fit:contain">';
+      const rr = await apiPostAction('logoUpload', { fileName: 'logo_'+Date.now()+'.jpg', dataUrl: dataUrl });
+      state.settings.logoUrl = rr.logoUrl;
+      applyBrand();
+      $('#logoPrev').innerHTML = '<img src="'+esc(rr.logoUrl)+'" style="max-width:100%;max-height:100%;object-fit:contain">';
       toast('Logo berhasil diunggah','ok');
     }catch(err){ toast(err.message,'err'); }
   };
@@ -932,7 +937,7 @@ async function viewSettings(v){
         appTitle: $('#stTitle').value, schoolName: $('#stSchool').value,
         welcome: $('#stWelcome').value, brandColor: $('#stColor').value, footer: $('#stFooter').value
       });
-      await ensureSettings(); applyBrand();
+      await ensureSettings(true); applyBrand();
       toast('Pengaturan disimpan','ok');
       setBusy(btn, false);
     }catch(e){ toast(e.message,'err'); setBusy(btn, false); }
@@ -1068,10 +1073,8 @@ async function viewProfil(v){
     const btn = $('#pfPhoto'); btn.disabled = true;
     try{
       const dataUrl = await compressImage(file, 400, 0.85);
-      await apiPost({ action:'avatarUpload', token: state.token, fileName: 'foto_'+Date.now()+'.jpg', dataUrl: dataUrl });
-      await sleep(1400);
-      const rr = await api('me');
-      state.user = rr.user;
+      const rr = await apiPostAction('avatarUpload', { fileName: 'foto_'+Date.now()+'.jpg', dataUrl: dataUrl });
+      state.user.photoUrl = rr.photoUrl;
       toast('Foto profil diperbarui','ok');
       viewProfil(v);
     }catch(err){ toast(err.message,'err'); btn.disabled = false; }
