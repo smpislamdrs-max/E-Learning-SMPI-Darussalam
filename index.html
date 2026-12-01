@@ -33,7 +33,10 @@ h2{font-size:20px} h3{font-size:16px}
 .btn-ghost{background:transparent}
 .btn-sm{padding:6px 11px;font-size:13px;border-radius:8px}
 .btn-icon{padding:7px;border-radius:8px}
-.btn[disabled]{opacity:.55;cursor:not-allowed}
+.btn[disabled]{opacity:.65;cursor:progress}
+.btn.is-busy{cursor:progress}
+.btn .spinner{width:14px;height:14px;flex:none;border:2px solid rgba(255,255,255,.35);border-top-color:#fff;border-radius:50%;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
 /* ---------- login ---------- */
 .login-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px}
 .login-card{width:100%;max-width:420px;background:var(--card);border:1px solid var(--border);border-radius:20px;box-shadow:var(--shadow);padding:34px}
@@ -218,6 +221,20 @@ function toast(msg, type){
   $('#toastWrap').appendChild(el);
   setTimeout(()=>{ el.style.opacity='0'; el.style.transition='opacity .3s'; setTimeout(()=>el.remove(),300); }, 2600);
 }
+/** Tampilkan tanda "sedang proses" pada tombol saat aksi berjalan; pulihkan setelah selesai. */
+function setBusy(btn, busy, label){
+  if(!btn) return;
+  if(busy){
+    if(btn.dataset.oldHtml === undefined) btn.dataset.oldHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.classList.add('is-busy');
+    btn.innerHTML = '<span class="spinner"></span> ' + (label || 'Memproses...');
+  } else {
+    btn.disabled = false;
+    btn.classList.remove('is-busy');
+    if(btn.dataset.oldHtml !== undefined){ btn.innerHTML = btn.dataset.oldHtml; delete btn.dataset.oldHtml; }
+  }
+}
 async function sha256Hex(text){
   if(window.crypto && crypto.subtle){
     const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
@@ -233,20 +250,32 @@ function api(action, params){
   params = params || {};
   if(state.token) params.token = state.token;
   return new Promise((resolve, reject)=>{
-    const cb = '__cb_' + Math.random().toString(36).slice(2);
-    const q = new URLSearchParams(Object.assign({action:action, callback:cb}, params));
-    const s = document.createElement('script');
-    const timer = setTimeout(()=>{
-      if(window[cb]){ delete window[cb]; s.remove(); reject(new Error('Waktu koneksi habis. Periksa koneksi / URL GAS.')); }
-    }, 20000);
-    window[cb] = (data)=>{
-      clearTimeout(timer); delete window[cb]; s.remove();
-      if(!data) return reject(new Error('Respons kosong dari server.'));
-      if(data.error) return reject(new Error(data.error));
-      resolve(data);
+    let attempts = 0;
+    const run = ()=>{
+      attempts++;
+      const cb = '__cb_' + Math.random().toString(36).slice(2);
+      const q = new URLSearchParams(Object.assign({action:action, callback:cb}, params));
+      const s = document.createElement('script');
+      const timer = setTimeout(()=>{
+        if(window[cb]){ delete window[cb]; s.remove(); }
+        if(attempts < 2){ run(); return; } // coba ulang sekali saat server GAS cold start / lambat
+        reject(new Error('Waktu koneksi habis. Periksa koneksi / URL GAS.'));
+      }, 25000);
+      window[cb] = (data)=>{
+        clearTimeout(timer); delete window[cb]; s.remove();
+        if(!data) return reject(new Error('Respons kosong dari server.'));
+        if(data.error) return reject(new Error(data.error));
+        resolve(data);
+      };
+      s.onerror = ()=>{
+        clearTimeout(timer); delete window[cb]; s.remove();
+        if(attempts < 2){ run(); return; }
+        reject(new Error('Gagal menghubungi server GAS. Coba lagi.'));
+      };
+      s.src = CONFIG.gasUrl + '?' + q.toString();
+      document.body.appendChild(s);
     };
-    s.src = CONFIG.gasUrl + '?' + q.toString();
-    document.body.appendChild(s);
+    run();
   });
 }
 async function apiPost(obj){
@@ -672,7 +701,7 @@ async function viewMateriEditor(v, id){
     }catch(err){ toast(err.message,'err'); }
   };
 
-  $('#saveMateri').onclick = async ()=>{
+  $('#saveMateri').onclick = async (e)=>{
     const judul = $('#fJudul').value.trim();
     if(!judul){ toast('Judul materi wajib diisi','err'); return; }
     const payload = {
@@ -680,12 +709,14 @@ async function viewMateriEditor(v, id){
       ringkasan: $('#fRingkasan').value.trim(), konten: editor.innerHTML,
       thumbnail: $('#fThumbUrl').value, published: $('#fPub').value
     };
+    const btn = e.currentTarget;
     try{
+      setBusy(btn, true, 'Menyimpan materi...');
       if(id) await apiPostAction('materiUpdate', Object.assign({ materiId: id }, payload));
       else await apiPostAction('materiCreate', payload);
       toast('Materi tersimpan','ok');
       location.hash = '#/materi';
-    }catch(e){ toast(e.message,'err'); }
+    }catch(e){ toast(e.message,'err'); setBusy(btn, false); }
   };
 }
 
@@ -752,8 +783,10 @@ async function viewUsers(v){
       '</div>';
     const ov = openModal(u.userId ? 'Ubah Pengguna' : 'Tambah Pengguna', body,
       '<button class="btn" onclick="closeModal()">Batal</button><button class="btn btn-primary" id="ufSave">Simpan</button>');
-    $('#ufSave').onclick = async ()=>{
+    $('#ufSave').onclick = async (e)=>{
+      const btn = e.currentTarget;
       try{
+        setBusy(btn, true, 'Menyimpan pengguna...');
         const payload = { nama: $('#ufNama').value.trim(), email: $('#ufEmail').value.trim(),
           role: $('#ufRole').value, nis: $('#ufNis').value.trim(), kelas: $('#ufKelas').value.trim() };
         const pass = $('#ufPass').value;
@@ -772,7 +805,7 @@ async function viewUsers(v){
           }
         }
         closeModal(); toast('Pengguna tersimpan','ok'); load();
-      }catch(e){ toast(e.message,'err'); }
+      }catch(e){ toast(e.message,'err'); setBusy(btn, false); }
     };
   }
   $('#addUser').onclick = ()=> userForm(null);
@@ -791,7 +824,9 @@ async function viewUsers(v){
   $('#importBtn').onclick = ()=> $('#importFile').click();
   $('#importFile').onchange = async (e)=>{
     const file = e.target.files[0]; if(!file) return;
+    const btn = $('#importBtn');
     try{
+      setBusy(btn, true, 'Mengimpor data...');
       const payload = { fileName: file.name };
       if(/\.csv$/i.test(file.name)) payload.fileText = await file.text();
       else payload.dataUrl = await fileToDataUrl(file);
@@ -803,7 +838,8 @@ async function viewUsers(v){
       const ov = openModal('Hasil Impor Pengguna', html, '<button class="btn btn-primary" id="impClose">Tutup</button>');
       $('#impClose').onclick = ()=>{ closeModal(); load(); };
       load();
-    }catch(err){ toast(err.message,'err'); }
+      setBusy(btn, false);
+    }catch(err){ toast(err.message,'err'); setBusy(btn, false); }
     e.target.value = '';
   };
   await load();
@@ -838,13 +874,15 @@ async function viewPengumuman(v){
       '<div class="field full"><label>Isi Pengumuman</label><textarea id="anIsi" style="min-height:140px">'+esc(a.isi||'')+'</textarea></div></div>';
     openModal(a.annId?'Ubah Pengumuman':'Buat Pengumuman', body,
       '<button class="btn" onclick="closeModal()">Batal</button><button class="btn btn-primary" id="anSave">Simpan</button>');
-    $('#anSave').onclick = async ()=>{
+    $('#anSave').onclick = async (e)=>{
+      const btn = e.currentTarget;
       try{
+        setBusy(btn, true, 'Menyimpan pengumuman...');
         const payload = { judul: $('#anJudul').value.trim(), isi: $('#anIsi').value.trim() };
         if(a.annId) await apiPostAction('annUpdate', Object.assign({annId:a.annId}, payload));
         else await apiPostAction('annCreate', payload);
         closeModal(); toast('Pengumuman tersimpan','ok'); load();
-      }catch(e){ toast(e.message,'err'); }
+      }catch(e){ toast(e.message,'err'); setBusy(btn, false); }
     };
   }
   $('#addAnn').onclick = ()=> annForm(null);
@@ -886,15 +924,18 @@ async function viewSettings(v){
       toast('Logo berhasil diunggah','ok');
     }catch(err){ toast(err.message,'err'); }
   };
-  $('#stSave').onclick = async ()=>{
+  $('#stSave').onclick = async (e)=>{
+    const btn = e.currentTarget;
     try{
+      setBusy(btn, true, 'Menyimpan pengaturan...');
       await apiPostAction('settingsSave', {
         appTitle: $('#stTitle').value, schoolName: $('#stSchool').value,
         welcome: $('#stWelcome').value, brandColor: $('#stColor').value, footer: $('#stFooter').value
       });
       await ensureSettings(); applyBrand();
       toast('Pengaturan disimpan','ok');
-    }catch(e){ toast(e.message,'err'); }
+      setBusy(btn, false);
+    }catch(e){ toast(e.message,'err'); setBusy(btn, false); }
   };
 }
 
@@ -969,12 +1010,14 @@ async function viewMateriDetail(v, id){
     '<span class="small muted" style="align-self:center">Penulis: '+esc(m.authorName||'Guru')+' · '+fmtDate(m.createdAt)+'</span></div>' +
     '</div>';
   $('#readerContent').innerHTML = m.konten || '<p class="muted">Belum ada isi materi.</p>';
-  $('#markBtn').onclick = async ()=>{
+  $('#markBtn').onclick = async (e)=>{
+    const btn = e.currentTarget;
     try{
+      setBusy(btn, true, 'Memproses...');
       await api('progressMark', { materiId: id, done: m.selesai ? 'FALSE' : 'TRUE' });
       toast(m.selesai ? 'Progres dibatalkan' : 'Mantap! Materi ditandai selesai','ok');
       viewMateriDetail(v, id);
-    }catch(e){ toast(e.message,'err'); }
+    }catch(e){ toast(e.message,'err'); setBusy(btn, false); }
   };
 }
 
@@ -1034,16 +1077,19 @@ async function viewProfil(v){
     }catch(err){ toast(err.message,'err'); btn.disabled = false; }
   };
 
-  $('#pwSave').onclick = async ()=>{
+  $('#pwSave').onclick = async (e)=>{
+    const btn = e.currentTarget;
     const oldV = $('#pwOld').value, newV = $('#pwNew').value, new2 = $('#pwNew2').value;
     if(!oldV || newV.length < 6) return toast('Kata sandi baru minimal 6 karakter','err');
     if(newV !== new2) return toast('Konfirmasi kata sandi tidak sama','err');
     try{
+      setBusy(btn, true, 'Memperbarui sandi...');
       const oldHash = await sha256Hex(oldV), newHash = await sha256Hex(newV);
       await api('changePassword', { oldHash, newHash });
       toast('Kata sandi berhasil diperbarui','ok');
       $('#pwOld').value=''; $('#pwNew').value=''; $('#pwNew2').value='';
-    }catch(e){ toast(e.message,'err'); }
+      setBusy(btn, false);
+    }catch(e){ toast(e.message,'err'); setBusy(btn, false); }
   };
 }
 
@@ -1076,11 +1122,13 @@ async function viewSoalList(v){
       '<div class="field"><label>Kelas</label><input id="qKelas" placeholder="kosongkan untuk semua kelas"></div>' +
       '<div class="field full"><label>Deskripsi / Petunjuk</label><textarea id="qDesk"></textarea></div></div>';
     openModal('Buat Latihan Baru', body, '<button class="btn" onclick="closeModal()">Batal</button><button class="btn btn-primary" id="qSave">Buat & Kelola Soal</button>');
-    $('#qSave').onclick = async ()=>{
+    $('#qSave').onclick = async (e)=>{
+      const btn = e.currentTarget;
       try{
+        setBusy(btn, true, 'Membuat latihan...');
         const r2 = await apiPostAction('soalCreate',{judul:$('#qJudul').value.trim(),mapel:$('#qMapel').value.trim(),kelas:$('#qKelas').value.trim(),deskripsi:$('#qDesk').value.trim()});
         closeModal(); location.hash = '#/soal/edit/'+r2.soalId;
-      }catch(e){ toast(e.message,'err'); }
+      }catch(e){ toast(e.message,'err'); setBusy(btn, false); }
     };
   };
   render();
@@ -1103,9 +1151,10 @@ async function viewSoalEditor(v, soalId){
     '<div class="card"><div class="page-head" style="margin-bottom:10px"><h3>Daftar Butir Soal</h3>' +
     '<button class="btn btn-primary" id="addItem">'+icon('plus')+' Tambah Soal</button></div><div id="itemWrap"></div></div>';
 
-  $('#eSave').onclick = async ()=>{
-    try{ await apiPostAction('soalUpdate',{soalId:soalId,judul:$('#eJudul').value.trim(),mapel:$('#eMapel').value.trim(),kelas:$('#eKelas').value.trim(),deskripsi:$('#eDesk').value.trim()}); toast('Informasi latihan disimpan','ok'); }
-    catch(e){ toast(e.message,'err'); }
+  $('#eSave').onclick = async (e)=>{
+    const btn = e.currentTarget;
+    try{ setBusy(btn, true, 'Menyimpan...'); await apiPostAction('soalUpdate',{soalId:soalId,judul:$('#eJudul').value.trim(),mapel:$('#eMapel').value.trim(),kelas:$('#eKelas').value.trim(),deskripsi:$('#eDesk').value.trim()}); toast('Informasi latihan disimpan','ok'); setBusy(btn, false); }
+    catch(e){ toast(e.message,'err'); setBusy(btn, false); }
   };
 
   function renderItems(){
@@ -1144,17 +1193,19 @@ async function viewSoalEditor(v, soalId){
       '<button class="btn" onclick="closeModal()">Batal</button><button class="btn btn-primary" id="itSave">Simpan Soal</button>');
     const syncTipe = ()=>{ const essay = $('#itTipe').value==='essay'; $('#pgBox').style.display = essay?'none':'block'; $('#esBox').style.display = essay?'block':'none'; };
     $('#itTipe').onchange = syncTipe; syncTipe();
-    $('#itSave').onclick = async ()=>{
+    $('#itSave').onclick = async (e)=>{
+      const btn = e.currentTarget;
       const payload = { nomor:$('#itNomor').value||String(r.items.length+1), tipe:$('#itTipe').value, pertanyaan:$('#itPertanyaan').value.trim(),
         opsiA:$('#itA').value, opsiB:$('#itB').value, opsiC:$('#itC').value, opsiD:$('#itD').value,
         kunci:$('#itKunci').value, bobot:$('#itBobot').value, pedoman:$('#itPedoman').value };
       if(!payload.pertanyaan){ toast('Pertanyaan wajib diisi','err'); return; }
       try{
+        setBusy(btn, true, 'Menyimpan soal...');
         if(it.itemId) await apiPostAction('itemUpdate', Object.assign({itemId:it.itemId}, payload));
         else await apiPostAction('itemCreate', Object.assign({soalId:soalId}, payload));
         closeModal(); toast('Butir soal disimpan','ok');
         const rr = await api('soalGet',{soalId}); r.items = rr.items; renderItems();
-      }catch(e){ toast(e.message,'err'); }
+      }catch(e){ toast(e.message,'err'); setBusy(btn, false); }
     };
   }
   $('#addItem').onclick = ()=> itemForm(null);
@@ -1208,15 +1259,17 @@ async function viewPenilaian(v, soalId){
       }
     });
     openModal('Jawaban: '+row.nama, body, '<button class="btn" onclick="closeModal()">Tutup</button><button class="btn btn-primary" id="nilaiSave">Simpan Nilai Essay</button>');
-    $('#nilaiSave').onclick = async ()=>{
+    $('#nilaiSave').onclick = async (e)=>{
+      const btn = e.currentTarget;
       const inputs = $$('input[data-jawaban]');
       let saved = 0, gagal = 0;
+      setBusy(btn, true, 'Menyimpan nilai...');
       for(const inp of inputs){
         const val = inp.value.trim();
         if(val === '') continue;
         if(!/^\d+$/.test(val) || Number(val) < 0 || Number(val) > 100){ toast(inp.dataset.label+' : nilai harus bilangan 0–100','err'); gagal++; continue; }
         try{ await apiPostAction('essayNilai',{jawabanId:inp.dataset.jawaban, nilai:val}); saved++; }
-        catch(e){ toast(e.message,'err'); gagal++; }
+        catch(err){ toast(err.message,'err'); gagal++; }
       }
       closeModal();
       if(gagal) toast('Sebagian nilai gagal disimpan.','err');
@@ -1238,7 +1291,7 @@ async function viewNilai(v){
       '<td>'+esc(x.kelas||'-')+'</td>' +
       '<td>'+(x.rata!=null?'<span class="badge badge-brand" style="font-size:14px">'+x.rata+'</span>':'<span class="badge badge-muted">Belum ada</span>')+'</td>' +
       '<td>'+(x.jumlahNilai||0)+' latihan</td>' +
-      '<td>'+(x.pendingEssay ? '<span class="badge badge-warn">'+x.pendingEssay+' essay belum dinilai</span>' : '<span class="badge badge-ok">Semua essay selesai</span>')+'</td></tr>').join('') : '<tr><td colspan="5">'+emptyBox('Belum ada siswa yang memiliki nilai.')+'</td></tr>') +
+      '<td>'+(x.pendingEssay ? '<span class="badge badge-warn">'+x.pendingEssay+' essay belum dinilai</span>' : (x.jumlahNilai ? '<span class="badge badge-ok">Semua essay selesai</span>' : '<span class="badge badge-muted">Belum ada jawaban</span>'))+'</td></tr>').join('') : '<tr><td colspan="5">'+emptyBox('Belum ada siswa yang memiliki nilai.')+'</td></tr>') +
     '</tbody></table></div></div>';
 }
 
@@ -1274,15 +1327,17 @@ async function viewTugasAdmin(v){
       '<div class="field full"><label>Tenggat Pengumpulan</label><input type="date" id="tgDeadline" value="'+esc(t.deadline||'')+'"></div>' +
       '<div class="field full"><label>Deskripsi / Instruksi</label><textarea id="tgDesk">'+esc(t.deskripsi||'')+'</textarea></div></div>',
       '<button class="btn" onclick="closeModal()">Batal</button><button class="btn btn-primary" id="tgSave">Simpan</button>');
-    $('#tgSave').onclick = async ()=>{
+    $('#tgSave').onclick = async (e)=>{
+      const btn = e.currentTarget;
       const payload = { judul:$('#tgJudul').value.trim(), mapel:$('#tgMapel').value.trim(), kelas:$('#tgKelas').value.trim(), deadline:$('#tgDeadline').value, deskripsi:$('#tgDesk').value.trim() };
       if(!payload.judul){ toast('Judul wajib diisi','err'); return; }
       try{
+        setBusy(btn, true, 'Menyimpan tugas...');
         if(t.tugasId) await apiPostAction('tugasUpdate', Object.assign({tugasId:t.tugasId}, payload));
         else await apiPostAction('tugasCreate', payload);
         closeModal(); toast('Tugas tersimpan','ok');
         const rr = await api('tugasList'); r.tugas = rr.tugas; render();
-      }catch(e){ toast(e.message,'err'); }
+      }catch(e){ toast(e.message,'err'); setBusy(btn, false); }
     };
   }
   $('#newTugas').onclick = ()=> tugasForm(null);
@@ -1305,7 +1360,7 @@ async function viewKumpulan(v, tugasId){
     '</tbody></table></div></div>';
   $$('[data-save]').forEach(b=>b.onclick=async ()=>{
     const inp = $('input[data-sub="'+b.dataset.save+'"]');
-    try{ await apiPostAction('submissionNilai',{submissionId:b.dataset.save, nilai:inp.value}); toast('Nilai tugas disimpan','ok'); viewKumpulan(v, tugasId); }catch(e){ toast(e.message,'err'); }
+    try{ setBusy(b, true, 'Menyimpan...'); await apiPostAction('submissionNilai',{submissionId:b.dataset.save, nilai:inp.value}); toast('Nilai tugas disimpan','ok'); viewKumpulan(v, tugasId); }catch(e){ toast(e.message,'err'); setBusy(b, false); }
   });
 }
 
@@ -1350,7 +1405,8 @@ async function viewLatihanKerjakan(v, soalId){
     return '<div class="item-soal"><b>Soal '+(idx+1)+' <span class="badge badge-warn">Essay</span></b><div style="margin:8px 0">'+esc(it.pertanyaan)+'</div>' +
       '<textarea class="essay-box" id="es_'+it.itemId+'" placeholder="Tulis jawaban Anda di sini...">'+esc(prev.jawabanEssay||'')+'</textarea></div>';
   }).join('');
-  $('#submitJawaban').onclick = async ()=>{
+  $('#submitJawaban').onclick = async (e)=>{
+    const btn = e.currentTarget;
     const answers = [];
     r.items.forEach(it=>{
       if(it.tipe==='pg'){
@@ -1361,6 +1417,7 @@ async function viewLatihanKerjakan(v, soalId){
       }
     });
     try{
+      setBusy(btn, true, 'Mengirim jawaban...');
       const res = await apiPostAction('jawabanSubmit',{ soalId:soalId, answers:JSON.stringify(answers) });
       let pesan = '';
       if(res.pgTotal){ pesan += 'PG benar '+res.pgBenar+' dari '+res.pgTotal+'.'; if(res.skor!=null) pesan += ' Skor sementara '+res.skor+'.'; }
@@ -1369,7 +1426,7 @@ async function viewLatihanKerjakan(v, soalId){
       else if(!res.pgTotal) pesan += ' Menunggu dinilai guru.';
       toast(pesan,'ok');
       location.hash = '#/latihan';
-    }catch(e){ toast(e.message,'err'); }
+    }catch(e){ toast(e.message,'err'); setBusy(btn, false); }
   };
 }
 
@@ -1408,13 +1465,13 @@ async function viewTugasSaya(v){
     const id = b.dataset.kirim;
     const file = $('#tf_'+id).files[0];
     if(!file){ toast('Pilih berkas PDF / JPG terlebih dahulu','err'); return; }
-    b.disabled = true; b.textContent = 'Mengunggah...';
     try{
+      setBusy(b, true, 'Mengunggah berkas...');
       const dataUrl = /^image\//.test(file.type) ? await compressImage(file, 1400, 0.85) : await fileToDataUrl(file);
       await apiPostAction('tugasUpload',{ tugasId:id, fileName:file.name, dataUrl:dataUrl, catatan:$('#tn_'+id).value.trim() });
       toast('Tugas terkirim dan tersimpan di Drive','ok');
       viewTugasSaya(v);
-    }catch(e){ toast(e.message,'err'); b.disabled=false; b.innerHTML=icon('upload')+' Kirim Tugas'; }
+    }catch(e){ toast(e.message,'err'); setBusy(b, false); }
   });
 }
 
@@ -1423,7 +1480,7 @@ async function viewPresensiAdmin(v){
   const today = new Date().toISOString().slice(0,10);
   v.innerHTML = '<div class="page-head"><div><h2>Nilai Kehadiran Siswa</h2><div class="sub">Catat kehadiran harian dan lihat rekap persentase</div></div></div>' +
     '<div class="card" style="margin-bottom:16px"><div class="toolbar"><label class="small"><b>Tanggal</b></label><input type="date" id="presDate" value="'+today+'">' +
-    '<button class="btn" id="presLoad">Muat Siswa</button><button class="btn btn-primary" id="presSave">'+icon('check')+' Simpan Kehadiran</button></div>' +
+    '<button class="btn" id="presLoad">Muat Siswa</button><button class="btn" id="presAll">Tandai Semua Hadir</button><button class="btn btn-primary" id="presSave">'+icon('check')+' Simpan Kehadiran</button></div>' +
     '<div id="presWrap"><div class="empty">Pilih tanggal lalu muat daftar siswa.</div></div></div>' +
     '<div class="card"><h3>Rekap Persentase Hadir</h3><div id="rekapWrap"></div></div>';
   const statePres = {};
@@ -1433,7 +1490,7 @@ async function viewPresensiAdmin(v){
     if(!r.rows.length){ $('#presWrap').innerHTML = emptyBox('Belum ada siswa terdaftar.'); return; }
     $('#presWrap').innerHTML = '<div class="table-wrap"><table><colgroup><col style="width:26%"><col style="width:14%"><col style="width:44%"><col style="width:16%"></colgroup>' +
       '<thead><tr><th>Nama</th><th>Kelas</th><th>Status</th><th>Catatan</th></tr></thead><tbody>' +
-      r.rows.map(s=>{ statePres[s.userId] = { userId:s.userId, status:s.status||'Hadir', catatan:s.catatan||'' };
+      r.rows.map(s=>{ statePres[s.userId] = { userId:s.userId, status:s.status||'', catatan:s.catatan||'' };
         return '<tr><td><b>'+esc(s.nama)+'</b></td><td>'+esc(s.kelas||'-')+'</td>' +
         '<td><div class="status-grid">' +
         ['Hadir','Sakit','Izin','Alpa'].map(st=>'<button type="button" class="status-btn st-'+st+' '+(s.status===st?'active-'+st:'')+'" data-user="'+s.userId+'" data-st="'+st+'">'+st+'</button>').join('') + '</div></td>' +
@@ -1447,9 +1504,23 @@ async function viewPresensiAdmin(v){
     $$('.pres-cat').forEach(inp=>inp.oninput=()=>{ statePres[inp.dataset.user].catatan = inp.value; });
   }
   $('#presLoad').onclick = load;
-  $('#presSave').onclick = async ()=>{
-    try{ await apiPostAction('presensiSimpan',{ tanggal:$('#presDate').value, data:JSON.stringify(Object.values(statePres)) }); toast('Kehadiran tersimpan','ok'); load(); loadRekap(); }
-    catch(e){ toast(e.message,'err'); }
+  $('#presAll').onclick = ()=>{
+    Object.values(statePres).forEach(d=>{ d.status = 'Hadir'; });
+    $$('.status-btn').forEach(x=>x.className='status-btn st-'+x.dataset.st);
+    $$('.status-btn[data-st="Hadir"]').forEach(x=>x.classList.add('active-Hadir'));
+    toast('Semua siswa ditandai Hadir. Klik Simpan Kehadiran untuk menyimpan.','ok');
+  };
+  $('#presSave').onclick = async (e)=>{
+    const btn = e.currentTarget;
+    try{
+      setBusy(btn, true, 'Menyimpan kehadiran...');
+      const rowsToSave = Object.values(statePres).filter(d => d.status || String(d.catatan||'').trim());
+      await apiPostAction('presensiSimpan',{ tanggal:$('#presDate').value, data:JSON.stringify(rowsToSave) });
+      toast(rowsToSave.length ? 'Kehadiran tersimpan ('+rowsToSave.length+' siswa).' : 'Tidak ada siswa yang diberi status/catatan.', rowsToSave.length?'ok':'err');
+      await load(); await loadRekap();
+      setBusy(btn, false);
+    }
+    catch(e){ toast(e.message,'err'); setBusy(btn, false); }
   };
   async function loadRekap(){
     const r = await api('presensiRekap');
