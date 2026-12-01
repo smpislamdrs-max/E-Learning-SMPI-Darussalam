@@ -374,7 +374,7 @@ async function router(){
     return renderLogin();
   }
   if(state.user.role === 'admin'){
-    const allowed = ['admin','materi','users','pengumuman','pengaturan','profil','soal','nilai','tugas','presensi'];
+    const allowed = ['admin','materi','users','pengumuman','pengaturan','profil','soal','penilaian','nilai','tugas','presensi'];
     if(!allowed.includes(name)){ location.hash = '#/admin'; return; }
   } else {
     const allowed = ['siswa','belajar','progres','profil','latihan','nilaiSaya','tugasSaya','presensiSaya'];
@@ -430,12 +430,14 @@ function renderShell(active){
 
 async function renderRoute(parts){
   const v = $('#view');
+  v.innerHTML = '<div class="empty"><div class="big">'+icon('menu')+'</div>Memuat data...</div>';
   try{
     if(state.user.role === 'admin'){
       switch(parts[0]){
         case 'admin': return viewAdminDash(v);
         case 'materi': return (parts[1]==='new' ? viewMateriEditor(v, null) : parts[1]==='edit' ? viewMateriEditor(v, parts[2]) : viewMateriList(v));
         case 'soal': return parts[1]==='edit' ? viewSoalEditor(v, parts[2]) : viewSoalList(v);
+        case 'penilaian': return viewPenilaian(v, parts[1]);
         case 'nilai': return viewNilai(v);
         case 'tugas': return parts[1]==='kumpulan' ? viewKumpulan(v, parts[2]) : viewTugasAdmin(v);
         case 'presensi': return viewPresensiAdmin(v);
@@ -1208,13 +1210,14 @@ async function viewPenilaian(v, soalId){
 
 async function viewNilai(v){
   const r = await api('nilaiAdmin');
+  const rows = r.rows || [];
   v.innerHTML = '<div class="page-head"><div><h2>Rekap Nilai Siswa</h2><div class="sub">Rata-rata nilai dari seluruh latihan yang sudah dinilai</div></div></div>' +
     '<div class="card"><div class="table-wrap"><table><colgroup><col style="width:30%"><col style="width:18%"><col style="width:22%"><col style="width:30%"></colgroup>' +
     '<thead><tr><th>Nama</th><th>Kelas</th><th>Rata-rata</th><th>Jumlah Nilai Terkumpul</th></tr></thead><tbody>' +
-    (r.rows.length ? r.rows.map(x=>'<tr><td><b>'+esc(x.nama)+'</b><div class="small muted">'+esc(x.email)+'</div></td>' +
+    (rows.length ? rows.map(x=>'<tr><td><b>'+esc(x.nama)+'</b><div class="small muted">'+esc(x.email||'')+'</div></td>' +
       '<td>'+esc(x.kelas||'-')+'</td>' +
       '<td>'+(x.rata!=null?'<span class="badge badge-brand" style="font-size:14px">'+x.rata+'</span>':'<span class="badge badge-muted">Belum ada</span>')+'</td>' +
-      '<td>'+x.jumlahNilai+' latihan</td></tr>').join('') : '<tr><td colspan="4">'+emptyBox('Belum ada siswa.')+'</td></tr>') +
+      '<td>'+(x.jumlahNilai||0)+' latihan</td></tr>').join('') : '<tr><td colspan="4">'+emptyBox('Belum ada siswa yang memiliki nilai.')+'</td></tr>') +
     '</tbody></table></div></div>';
 }
 
@@ -1281,7 +1284,7 @@ async function viewKumpulan(v, tugasId){
     '</tbody></table></div></div>';
   $$('[data-save]').forEach(b=>b.onclick=async ()=>{
     const inp = $('input[data-sub="'+b.dataset.save+'"]');
-    try{ await api('submissionNilai',{submissionId:b.dataset.save, nilai:inp.value}); toast('Nilai tugas disimpan','ok'); }catch(e){ toast(e.message,'err'); }
+    try{ await apiPostAction('submissionNilai',{submissionId:b.dataset.save, nilai:inp.value}); toast('Nilai tugas disimpan','ok'); viewKumpulan(v, tugasId); }catch(e){ toast(e.message,'err'); }
   });
 }
 
@@ -1344,10 +1347,13 @@ async function viewLatihanKerjakan(v, soalId){
 
 async function viewNilaiSaya(v){
   const r = await api('nilaiSaya');
-  v.innerHTML = '<div class="page-head"><div><h2>Nilai Saya</h2><div class="sub">Hasil latihan soal yang sudah dinilai</div></div></div><div class="materi-grid" id="wrap"></div>';
-  if(!r.latihan.length){ $('#wrap').innerHTML = emptyBox('Belum ada latihan.'); return; }
-  $('#wrap').innerHTML = r.latihan.map(q=>'<div class="materi-card"><div class="materi-body"><h3>'+esc(q.judul)+'</h3>' +
-    '<div class="tugas-meta"><span class="badge badge-brand">'+esc(q.mapel||'Umum')+'</span></div>' +
+  // Hanya latihan milik kelas siswa dan yang sudah pernah dikerjakan.
+  const items = (r.latihan||[]).filter(q => q.dikerjakan || q.skor!=null);
+  v.innerHTML = '<div class="page-head"><div><h2>Nilai Saya</h2><div class="sub">Hasil latihan soal untuk kelas Anda yang sudah dikerjakan</div></div></div><div class="materi-grid" id="wrap"></div>';
+  if(!items.length){ $('#wrap').innerHTML = emptyBox('Belum ada latihan yang Anda kerjakan. Kerjakan lewat menu Latihan Soal.'); return; }
+  $('#wrap').innerHTML = items.map(q=>'<div class="materi-card"><div class="materi-body"><h3>'+esc(q.judul)+'</h3>' +
+    '<div class="tugas-meta"><span class="badge badge-brand">'+esc(q.mapel||'Umum')+'</span>' +
+    (q.kelas?'<span class="badge badge-muted">Kelas '+esc(q.kelas)+'</span>':'<span class="badge badge-muted">Semua kelas</span>')+'</div>' +
     '<div class="materi-foot">'+(q.skor!=null ? '<span class="badge badge-ok" style="font-size:15px">Nilai: '+q.skor+'</span>' : '<span class="badge badge-warn">Belum dinilai</span>') +
     (q.essayBelum ? '<span class="badge badge-muted">'+q.essayBelum+' essay menunggu guru</span>' : '')+'</div></div></div>').join('');
 }
